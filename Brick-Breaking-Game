@@ -1,0 +1,592 @@
+# Brick-Breaking-Game
+import csv
+import os
+import tkinter as tk
+from tkinter import messagebox, simpledialog, ttk
+WINDOW_WIDTH = 900
+WINDOW_HEIGHT = 700
+BACKGROUND_COLOR = "#111827"
+PADDLE_COLOR = "#22c55e"
+BALL_COLOR = "white"
+TEXT_COLOR = "white"
+BRICK_ROWS = 10   # ⬅️ changed from 7 to 10
+BRICK_COLS = 7
+BRICK_GAP = 6
+BRICK_TOP_MARGIN = 30
+BRICK_SIDE_MARGIN = 50
+BRICK_HEIGHT = 28
+TOP_BRICK_COLOR = "#3b82f6"
+TOP_BRICK_POINTS = 100
+TOP_BRICK_Y = BRICK_TOP_MARGIN
+PADDLE_WIDTH = 140
+PADDLE_HEIGHT = 16
+PADDLE_SPEED = 14
+BALL_RADIUS = 8
+BALL_SPEED_X = 6
+BALL_SPEED_Y = -6
+MAX_BALL_SPEED = 14
+LEADERBOARD_FILE = "leaderboard_breakout.csv"
+LEADERBOARD_MAX_ROWS = 50
+ROW_COLORS = ["#ef4444", "#f59e0b", "#fbbf24", "#22c55e","#06b6d4", "#a78bfa", "#f472b6", "#eab308","#10b981", "#db2777"]
+
+
+# noinspection PyBroadException
+class Leaderboard:
+    def __init__(self, filename):
+        self.filename = filename
+        self.ensure_file()
+    def ensure_file(self):
+        if not os.path.exists(self.filename):
+            with open(self.filename, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(["name", "score"])
+    def add_score(self, name, score):
+        rows = self.load_scores()
+        rows.append({"name": name, "score": int(score)})
+        rows.sort(key=lambda r: r["score"], reverse=True)
+        rows = rows[:LEADERBOARD_MAX_ROWS]
+        with open(self.filename, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["name", "score"])
+            for r in rows:
+                writer.writerow([r["name"], r["score"]])
+    def load_scores(self):
+        out = []
+        try:
+            with open(self.filename, "r", newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    try:
+                        out.append({"name": row["name"], "score": int(row["score"])})
+                    except Exception:
+                        pass
+        except FileNotFoundError:
+            self.ensure_file()
+        return out
+
+
+# noinspection PyTypeChecker,PyBroadException
+class BreakoutGame:
+    def __init__(self, roots):
+        self.root = roots
+        self.root.title("Brick Breaker Piano Tiles")
+        topbar = tk.Frame(roots, bg="#0b1220")
+        topbar.pack(side=tk.TOP, fill=tk.X)
+        self.score_var = tk.IntVar(value=0)
+        self.status_lbl = tk.Label(topbar, text="Score: 0", fg=TEXT_COLOR,bg="#0b1220", font=("Segoe UI", 12, "bold"))
+        self.status_lbl.pack(side=tk.LEFT, padx=10, pady=6)
+        tk.Button(topbar, text="Reset Game", command=self.reset_game).pack(side=tk.LEFT, padx=6)
+        tk.Button(topbar, text="Leaderboard", command=self.show_leaderboard_window).pack(side=tk.LEFT, padx=6)
+        tk.Button(topbar, text="Quit", command=self.root.destroy).pack(side=tk.RIGHT, padx=10)
+        self.canvas = tk.Canvas(roots, width=WINDOW_WIDTH, height=WINDOW_HEIGHT,bg=BACKGROUND_COLOR, highlightthickness=0)
+        self.canvas.pack()
+        self.leaderboard = Leaderboard(LEADERBOARD_FILE)
+        self.paddle = None
+        self.ball = None
+        self.ball_dx = BALL_SPEED_X
+        self.ball_dy = BALL_SPEED_Y
+        self.bricks = set()
+        self.brick_points = {}
+        self.running = False
+        self.game_over = False
+        self.win = False
+        self.left_pressed = False
+        self.right_pressed = False
+        self.root.bind("<KeyPress-Left>", self.on_key_down)
+        self.root.bind("<KeyRelease-Left>", self.on_key_up)
+        self.root.bind("<KeyPress-Right>", self.on_key_down)
+        self.root.bind("<KeyRelease-Right>", self.on_key_up)
+        self.root.bind("<KeyPress-a>", self.on_key_down)
+        self.root.bind("<KeyRelease-a>", self.on_key_up)
+        self.root.bind("<KeyPress-d>", self.on_key_down)
+        self.root.bind("<KeyRelease-d>", self.on_key_up)
+        self.root.bind("<space>", self.toggle_running)
+        self.build_level()
+        self.create_paddle_and_ball()
+        self.running = True
+        self.game_loop()
+    def set_score(self, val):
+        self.score_var.set(val)
+        self.status_lbl.config(text=f"Score: {self.score_var.get()}")
+    def add_score(self, pts):
+        self.set_score(self.score_var.get() + pts)
+    def on_key_down(self, e):
+        if e.keysym in ("Left", "a"):
+            self.left_pressed = True
+        elif e.keysym in ("Right", "d"):
+            self.right_pressed = True
+    def on_key_up(self, e):
+        if e.keysym in ("Left", "a"):
+            self.left_pressed = False
+        elif e.keysym in ("Right", "d"):
+            self.right_pressed = False
+    def toggle_running(self, _event=None):
+        if self.game_over:
+            return
+        self.running = not self.running
+    def build_level(self):
+        self.canvas.delete("all")
+        self.bricks.clear()
+        self.brick_points.clear()
+        available_width = WINDOW_WIDTH - 2 * BRICK_SIDE_MARGIN
+        brick_width = (available_width - (BRICK_COLS - 1) * BRICK_GAP) // BRICK_COLS
+        x_center = WINDOW_WIDTH // 2
+        bx0 = x_center - brick_width // 2
+        by0 = TOP_BRICK_Y
+        bx1 = bx0 + brick_width
+        by1 = by0 + BRICK_HEIGHT
+        top_brick = self.canvas.create_rectangle(bx0, by0, bx1, by1,fill=TOP_BRICK_COLOR, width=0, tags=("brick", "topblue"))
+        self.bricks.add(top_brick)
+        self.brick_points[top_brick] = TOP_BRICK_POINTS
+        current_y = by1 + BRICK_GAP
+        max_points = 100
+        step = max_points // BRICK_ROWS  # gradual decrease
+        for row in range(BRICK_ROWS):
+            color = ROW_COLORS[row % len(ROW_COLORS)]
+            points = max_points - row * step
+            if points < 10:
+                points = 10
+            y0 = current_y + row * (BRICK_HEIGHT + BRICK_GAP)
+            y1 = y0 + BRICK_HEIGHT
+            for col in range(BRICK_COLS):
+                x0 = BRICK_SIDE_MARGIN + col * (brick_width + BRICK_GAP)
+                x1 = x0 + brick_width
+                brick = self.canvas.create_rectangle(x0, y0, x1, y1,fill=color, width=0,tags=("brick", f"row{row}", f"col{col}"))
+                self.bricks.add(brick)
+                self.brick_points[brick] = points
+    def create_paddle_and_ball(self):
+        px0 = (WINDOW_WIDTH - PADDLE_WIDTH) // 2
+        py0 = WINDOW_HEIGHT - 60
+        px1 = px0 + PADDLE_WIDTH
+        py1 = py0 + PADDLE_HEIGHT
+        if self.paddle:
+            try: self.canvas.delete(self.paddle)
+            except Exception: pass
+        self.paddle = self.canvas.create_rectangle(px0, py0, px1, py1,fill=PADDLE_COLOR, width=0, tags=("paddle",))
+        bx = (px0 + px1) // 2
+        by = py0 - 20
+        if self.ball:
+            try: self.canvas.delete(self.ball)
+            except Exception: pass
+        self.ball = self.canvas.create_oval(bx - BALL_RADIUS, by - BALL_RADIUS,bx + BALL_RADIUS, by + BALL_RADIUS,fill=BALL_COLOR, outline=BALL_COLOR,width=1, tags=("ball",))
+        self.ball_dx = BALL_SPEED_X
+        self.ball_dy = BALL_SPEED_Y
+    def game_loop(self):
+        if self.running and not self.game_over:
+            self.step()
+        self.root.after(16, self.game_loop)
+    def step(self):
+        self.move_paddle()
+        self.canvas.move(self.ball, self.ball_dx, self.ball_dy)
+        bx0, by0, bx1, by1 = self.canvas.coords(self.ball)
+        if bx0 <= 0 and self.ball_dx < 0: self.ball_dx = -self.ball_dx
+        if bx1 >= WINDOW_WIDTH and self.ball_dx > 0: self.ball_dx = -self.ball_dx
+        if by0 <= 0 and self.ball_dy < 0: self.ball_dy = -self.ball_dy
+        if self.ball_dy > 0 and self.collides(self.ball, self.paddle):
+            px0, py0, px1, py1 = self.canvas.coords(self.paddle)
+            paddle_center = (px0 + px1) / 2
+            ball_center = (bx0 + bx1) / 2
+            offset = (ball_center - paddle_center) / (PADDLE_WIDTH / 2)
+            self.ball_dx = max(-MAX_BALL_SPEED, min(MAX_BALL_SPEED,int(self.ball_dx + offset * 4)))
+            self.ball_dy = -abs(self.ball_dy)
+        self.handle_brick_collisions()
+        if not self.bricks:
+            self.end_game(win=True)
+    def move_paddle(self):
+        dx = 0
+        if self.left_pressed and not self.right_pressed: dx = -PADDLE_SPEED
+        elif self.right_pressed and not self.left_pressed: dx = PADDLE_SPEED
+        if dx != 0:
+            px0, py0, px1, py1 = self.canvas.coords(self.paddle)
+            if px0 + dx < 0: dx = -px0
+            if px1 + dx > WINDOW_WIDTH: dx = WINDOW_WIDTH - px1
+            self.canvas.move(self.paddle, dx, 0)
+    def collides(self, a, b):
+        ax0, ay0, ax1, ay1 = self.canvas.coords(a)
+        return b in self.canvas.find_overlapping(ax0, ay0, ax1, ay1)
+    def handle_brick_collisions(self):
+        bx0, by0, bx1, by1 = self.canvas.coords(self.ball)
+        overlapping = self.canvas.find_overlapping(bx0, by0, bx1, by1)
+        hit_brick = None
+        for item in overlapping:
+            if "brick" in self.canvas.gettags(item):
+                hit_brick = item
+                break
+        if hit_brick:
+            pts = self.brick_points.get(hit_brick, 0)
+            self.add_score(pts)
+            try: self.canvas.delete(hit_brick)
+            except Exception: pass
+            if hit_brick in self.bricks: self.bricks.remove(hit_brick)
+            self.brick_points.pop(hit_brick, None)
+            self.ball_dy = -self.ball_dy
+    def end_game(self, win=False):
+        self.game_over = True
+        self.running = False
+        msg = "You cleared all bricks! 🎉" if win else "Game Over!"
+        score = self.score_var.get()
+        name = simpledialog.askstring("Game Over",f"{msg}\nFinal Score: {score}\n\nEnter your name for the leaderboard:")
+        if not name: name = "Player"
+        self.leaderboard.add_score(name.strip(), score)
+        if messagebox.askyesno("Saved!", "Score saved. Open leaderboard now?"):
+            self.show_leaderboard_window()
+    def reset_game(self):
+        self.set_score(0)
+        self.game_over = False
+        self.win = False
+        self.running = True
+        self.build_level()
+        self.create_paddle_and_ball()
+    def show_leaderboard_window(self):
+        rows = self.leaderboard.load_scores()
+        win = tk.Toplevel(self.root)
+        win.title("Leaderboard")
+        win.geometry("420x500")
+        win.configure(bg="#0b1220")
+        tk.Label(win, text="Leaderboard", fg=TEXT_COLOR, bg="#0b1220",font=("Segoe UI", 16, "bold")).pack(pady=10)
+        frame = tk.Frame(win, bg="#0b1220")
+        frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=6)
+        cols = ("Rank", "Name", "Score")
+        tree = ttk.Treeview(frame, columns=cols, show="headings", height=18)
+        for c in cols:
+            tree.heading(c, text=c)
+            tree.column(c, anchor="center", width=100 if c != "Name" else 180)
+        tree.pack(fill=tk.BOTH, expand=True)
+        style = ttk.Style()
+        style.theme_use("default")
+        style.configure("Treeview", background="#0f172a", fieldbackground="#0f172a", foreground="white")
+        style.configure("Treeview.Heading", background="#111827", foreground="white")
+        for i, r in enumerate(rows, start=1):
+            tree.insert("", "end", values=(i, r["name"], r["score"]))
+        btns = tk.Frame(win, bg="#0b1220")
+        btns.pack(fill=tk.X, pady=8)
+        tk.Button(btns, text="Close", command=win.destroy).pack(side=tk.RIGHT, padx=8)
+        tk.Button(btns, text="Clear All (Confirm)", command=lambda: self.confirm_clear_leaderboard(tree)).pack(side=tk.LEFT, padx=8)
+        self.running = False
+        def on_close():
+            win.destroy()
+            if not self.game_over: self.running = True
+        win.protocol("WM_DELETE_WINDOW", on_close)
+    @staticmethod
+    def confirm_clear_leaderboard(tree):
+        if messagebox.askyesno("Confirm", "Really clear the leaderboard?"):
+            with open(LEADERBOARD_FILE, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(["name", "score"])
+            for item in tree.get_children():
+                tree.delete(item)
+if __name__ == "__main__":
+    root = tk.Tk()
+    game = BreakoutGame(root)
+    root.mainloop()
+
+
+=========================================================Brick Breaking Game Version 2.0==================================================================================
+import csv
+import os
+import tkinter as tk
+from tkinter import messagebox, simpledialog, ttk
+WINDOW_WIDTH = 900
+WINDOW_HEIGHT = 700
+BACKGROUND_COLOR = "#111827"
+PADDLE_COLOR = "#22c55e"
+BALL_COLOR = "white"
+TEXT_COLOR = "white"
+BRICK_ROWS = 10   # more rows
+BRICK_COLS = 7
+BRICK_GAP = 6
+BRICK_TOP_MARGIN = 30
+BRICK_SIDE_MARGIN = 50
+BRICK_HEIGHT = 28
+TOP_BRICK_COLOR = "#3b82f6"
+TOP_BRICK_POINTS = 100
+TOP_BRICK_Y = BRICK_TOP_MARGIN
+PADDLE_WIDTH = 140
+PADDLE_HEIGHT = 16
+PADDLE_SPEED = 14
+BALL_RADIUS = 8
+BALL_SPEED_X = 6
+BALL_SPEED_Y = -6
+MAX_BALL_SPEED = 14
+LEADERBOARD_FILE = "leaderboard_breakout.csv"
+LEADERBOARD_MAX_ROWS = 50
+class Leaderboard:
+    def __init__(self, filename):
+        self.filename = filename
+        self.ensure_file()
+    def ensure_file(self):
+        if not os.path.exists(self.filename):
+            with open(self.filename, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(["name", "score"])
+    def add_score(self, name, score):
+        rows = self.load_scores()
+        rows.append({"name": name, "score": int(score)})
+        rows.sort(key=lambda r: r["score"], reverse=True)
+        rows = rows[:LEADERBOARD_MAX_ROWS]
+        with open(self.filename, "w", newline="", encoding="utf-8") as f:
+            writer = csv.writer(f)
+            writer.writerow(["name", "score"])
+            for r in rows:
+                writer.writerow([r["name"], r["score"]])
+    def load_scores(self):
+        out = []
+        try:
+            with open(self.filename, "r", newline="", encoding="utf-8") as f:
+                reader = csv.DictReader(f)
+                for row in reader:
+                    # noinspection PyBroadException
+                    try:
+                        out.append({"name": row["name"], "score": int(row["score"])})
+                    except Exception:
+                        pass
+        except FileNotFoundError:
+            self.ensure_file()
+        return out
+
+
+# noinspection PyBroadException,PyTypeChecker
+class BreakoutGame:
+    def __init__(self, roots):
+        self.root = roots
+        self.root.title("Brick Breaker Piano Tiles")
+        topbar = tk.Frame(roots, bg="#0b1220")
+        topbar.pack(side=tk.TOP, fill=tk.X)
+        self.score_var = tk.IntVar(value=0)
+        self.status_lbl = tk.Label(topbar,text="Score: 0",fg=TEXT_COLOR,bg="#0b1220",font=("Segoe UI", 12, "bold"))
+        self.status_lbl.pack(side=tk.LEFT, padx=10, pady=6)
+        tk.Button(topbar, text="Reset Game", command=self.reset_game).pack(side=tk.LEFT, padx=6)
+        tk.Button(topbar, text="Leaderboard", command=self.show_leaderboard_window).pack(side=tk.LEFT, padx=6)
+        tk.Button(topbar, text="Quit", command=self.root.destroy).pack(side=tk.RIGHT, padx=10)
+        self.canvas = tk.Canvas(roots,width=WINDOW_WIDTH,height=WINDOW_HEIGHT,bg=BACKGROUND_COLOR,highlightthickness=0)
+        self.canvas.pack()
+        self.leaderboard = Leaderboard(LEADERBOARD_FILE)
+        self.paddle = None
+        self.ball = None
+        self.ball_dx = BALL_SPEED_X
+        self.ball_dy = BALL_SPEED_Y
+        self.bricks = set()
+        self.brick_points = {}
+        self.blue_brick = None       # special moving blue brick
+        self.blue_dx = 4             # horizontal speed of blue brick
+        self.running = False
+        self.game_over = False
+        self.win = False
+        self.left_pressed = False
+        self.right_pressed = False
+        self.root.bind("<KeyPress-Left>", self.on_key_down)
+        self.root.bind("<KeyRelease-Left>", self.on_key_up)
+        self.root.bind("<KeyPress-Right>", self.on_key_down)
+        self.root.bind("<KeyRelease-Right>", self.on_key_up)
+        self.root.bind("<KeyPress-a>", self.on_key_down)
+        self.root.bind("<KeyRelease-a>", self.on_key_up)
+        self.root.bind("<KeyPress-d>", self.on_key_down)
+        self.root.bind("<KeyRelease-d>", self.on_key_up)
+        self.root.bind("<space>", self.toggle_running)
+        self.build_level()
+        self.create_paddle_and_ball()
+        self.running = True
+        self.game_loop()
+    def set_score(self, val):
+        self.score_var.set(val)
+        self.status_lbl.config(text=f"Score: {self.score_var.get()}")
+    def add_score(self, pts):
+        self.set_score(self.score_var.get() + pts)
+    def on_key_down(self, e):
+        if e.keysym in ("Left", "a"):
+            self.left_pressed = True
+        elif e.keysym in ("Right", "d"):
+            self.right_pressed = True
+    def on_key_up(self, e):
+        if e.keysym in ("Left", "a"):
+            self.left_pressed = False
+        elif e.keysym in ("Right", "d"):
+            self.right_pressed = False
+    def toggle_running(self, _event=None):
+        if self.game_over:
+            return
+        self.running = not self.running
+    def build_level(self):
+        self.canvas.delete("all")
+        self.bricks.clear()
+        self.brick_points.clear()
+        self.blue_brick = None
+        available_width = WINDOW_WIDTH - 2 * BRICK_SIDE_MARGIN
+        brick_width = (available_width - (BRICK_COLS - 1) * BRICK_GAP) // BRICK_COLS
+        x_center = WINDOW_WIDTH // 2
+        bx0 = x_center - brick_width // 2
+        by0 = TOP_BRICK_Y
+        bx1 = bx0 + brick_width
+        by1 = by0 + BRICK_HEIGHT
+        top_brick = self.canvas.create_rectangle(bx0, by0, bx1, by1,fill=TOP_BRICK_COLOR, width=0, tags=("brick", "topblue"))
+        self.bricks.add(top_brick)
+        self.brick_points[top_brick] = TOP_BRICK_POINTS
+        self.blue_brick = top_brick
+        current_y = by1 + BRICK_GAP
+        start_points = 90
+        step = 10
+        for row in range(BRICK_ROWS):
+            color = f"#{(50+row*20)%255:02x}{(100+row*15)%255:02x}{(200-row*10)%255:02x}"
+            points = max(10, start_points - row * step)
+            y0 = current_y + row * (BRICK_HEIGHT + BRICK_GAP)
+            y1 = y0 + BRICK_HEIGHT
+            for col in range(BRICK_COLS):
+                x0 = BRICK_SIDE_MARGIN + col * (brick_width + BRICK_GAP)
+                x1 = x0 + brick_width
+                brick = self.canvas.create_rectangle(x0, y0, x1, y1,fill=color, width=0,tags=("brick", f"row{row}", f"col{col}"))
+                self.bricks.add(brick)
+                self.brick_points[brick] = points
+
+    # noinspection PyBroadException
+    def create_paddle_and_ball(self):
+        px0 = (WINDOW_WIDTH - PADDLE_WIDTH) // 2
+        py0 = WINDOW_HEIGHT - 60
+        px1 = px0 + PADDLE_WIDTH
+        py1 = py0 + PADDLE_HEIGHT
+        if self.paddle:
+            # noinspection PyBroadException
+            try:
+                self.canvas.delete(self.paddle)
+            except Exception:
+                pass
+        self.paddle = self.canvas.create_rectangle(
+            px0, py0, px1, py1,
+            fill=PADDLE_COLOR, width=0, tags=("paddle",)
+        )
+
+        bx = (px0 + px1) // 2
+        by = py0 - 20
+        if self.ball:
+            try:
+                self.canvas.delete(self.ball)
+            except Exception:
+                pass
+        self.ball = self.canvas.create_oval(bx - BALL_RADIUS, by - BALL_RADIUS,bx + BALL_RADIUS, by + BALL_RADIUS,fill=BALL_COLOR, outline=BALL_COLOR, width=1, tags=("ball",))
+        self.ball_dx = BALL_SPEED_X
+        self.ball_dy = BALL_SPEED_Y
+    def game_loop(self):
+        if self.running and not self.game_over:
+            self.step()
+        self.root.after(16, self.game_loop)
+    def step(self):
+        self.move_paddle()
+        self.canvas.move(self.ball, self.ball_dx, self.ball_dy)
+        bx0, by0, bx1, by1 = self.canvas.coords(self.ball)
+        if bx0 <= 0 and self.ball_dx < 0:
+            self.ball_dx = -self.ball_dx
+        if bx1 >= WINDOW_WIDTH and self.ball_dx > 0:
+            self.ball_dx = -self.ball_dx
+        if by0 <= 0 and self.ball_dy < 0:
+            self.ball_dy = -self.ball_dy
+        if self.ball_dy > 0 and self.collides(self.ball, self.paddle):
+            px0, py0, px1, py1 = self.canvas.coords(self.paddle)
+            paddle_center = (px0 + px1) / 2
+            ball_center = (bx0 + bx1) / 2
+            offset = (ball_center - paddle_center) / (PADDLE_WIDTH / 2)
+            self.ball_dx = max(-MAX_BALL_SPEED, min(MAX_BALL_SPEED, int(self.ball_dx + offset * 4)))
+            self.ball_dy = -abs(self.ball_dy)
+        self.handle_brick_collisions()
+        if self.blue_brick and self.blue_brick in self.canvas.find_all():
+            self.canvas.move(self.blue_brick, self.blue_dx, 0)
+            x0, y0, x1, y1 = self.canvas.coords(self.blue_brick)
+            if x0 <= 0 or x1 >= WINDOW_WIDTH:
+                self.blue_dx = -self.blue_dx
+        if not self.bricks:
+            self.end_game(win=True)
+    def move_paddle(self):
+        dx = 0
+        if self.left_pressed and not self.right_pressed:
+            dx = -PADDLE_SPEED
+        elif self.right_pressed and not self.left_pressed:
+            dx = PADDLE_SPEED
+        if dx != 0:
+            px0, py0, px1, py1 = self.canvas.coords(self.paddle)
+            if px0 + dx < 0:
+                dx = -px0
+            if px1 + dx > WINDOW_WIDTH:
+                dx = WINDOW_WIDTH - px1
+            self.canvas.move(self.paddle, dx, 0)
+    def collides(self, a, b):
+        ax0, ay0, ax1, ay1 = self.canvas.coords(a)
+        return b in self.canvas.find_overlapping(ax0, ay0, ax1, ay1)
+    def handle_brick_collisions(self):
+        bx0, by0, bx1, by1 = self.canvas.coords(self.ball)
+        overlapping = self.canvas.find_overlapping(bx0, by0, bx1, by1)
+        hit_brick = None
+        for item in overlapping:
+            if "brick" in self.canvas.gettags(item):
+                hit_brick = item
+                break
+        if hit_brick:
+            pts = self.brick_points.get(hit_brick, 0)
+            self.add_score(pts)
+            try:
+                self.canvas.delete(hit_brick)
+            except Exception:
+                pass
+            if hit_brick in self.bricks:
+                self.bricks.remove(hit_brick)
+            self.brick_points.pop(hit_brick, None)
+            self.ball_dy = -self.ball_dy
+    def end_game(self, win=False):
+        self.game_over = True
+        self.running = False
+        self.win = win
+        msg = "You cleared all bricks! 🎉" if win else "Game Over!"
+        score = self.score_var.get()
+        name = simpledialog.askstring("Game Over",f"{msg}\nFinal Score: {score}\n\nEnter your name for the leaderboard:")
+        if not name:
+            name = "Player"
+        self.leaderboard.add_score(name.strip(), score)
+        if messagebox.askyesno("Saved!", "Score saved. Open leaderboard now?"):
+            self.show_leaderboard_window()
+    def reset_game(self):
+        self.set_score(0)
+        self.game_over = False
+        self.win = False
+        self.running = True
+        self.build_level()
+        self.create_paddle_and_ball()
+    def show_leaderboard_window(self):
+        rows = self.leaderboard.load_scores()
+        win = tk.Toplevel(self.root)
+        win.title("Leaderboard")
+        win.geometry("420x500")
+        win.configure(bg="#0b1220")
+        tk.Label(win, text="Leaderboard", fg=TEXT_COLOR, bg="#0b1220", font=("Segoe UI", 16, "bold")).pack(pady=10)
+        frame = tk.Frame(win, bg="#0b1220")
+        frame.pack(fill=tk.BOTH, expand=True, padx=12, pady=6)
+        cols = ("Rank", "Name", "Score")
+        tree = ttk.Treeview(frame, columns=cols, show="headings", height=18)
+        for c in cols:
+            tree.heading(c, text=c)
+            tree.column(c, anchor="center", width=100 if c != "Name" else 180)
+        tree.pack(fill=tk.BOTH, expand=True)
+        style = ttk.Style()
+        style.theme_use("default")
+        style.configure("Treeview", background="#0f172a", fieldbackground="#0f172a", foreground="white")
+        style.configure("Treeview.Heading", background="#111827", foreground="white")
+        for i, r in enumerate(rows, start=1):
+            tree.insert("", "end", values=(i, r["name"], r["score"]))
+        btns = tk.Frame(win, bg="#0b1220")
+        btns.pack(fill=tk.X, pady=8)
+        tk.Button(btns, text="Close", command=win.destroy).pack(side=tk.RIGHT, padx=8)
+        tk.Button(btns, text="Clear All (Confirm)", command=lambda: self.confirm_clear_leaderboard(tree)).pack(side=tk.LEFT, padx=8)
+        self.running = False
+        def on_close():
+            win.destroy()
+            if not self.game_over:
+                self.running = True
+        win.protocol("WM_DELETE_WINDOW", on_close)
+    @staticmethod
+    def confirm_clear_leaderboard(tree):
+        if messagebox.askyesno("Confirm", "Really clear the leaderboard?"):
+            with open(LEADERBOARD_FILE, "w", newline="", encoding="utf-8") as f:
+                writer = csv.writer(f)
+                writer.writerow(["name", "score"])
+            for item in tree.get_children():
+                tree.delete(item)
+if __name__ == "__main__":
+    root = tk.Tk()
+    game = BreakoutGame(root)
+    root.mainloop()
